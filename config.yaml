@@ -1,0 +1,32 @@
+# Long Async Worker Configuration
+
+# --- Rate Limiting ---
+# Based on: 4500 requests / 5 hours (OpenClaw Plus plan)
+# Reserve half for manual use, worker gets the other half
+rate_limit:
+  max_requests_per_5h: 2250       # worker's share (half of 4500)
+  min_interval_seconds: 8         # ~450 req/hr max burst, well within limit
+  cooldown_after_error_seconds: 60
+
+# --- Schedule ---
+schedule:
+  start_hour: 9          # worker starts at 9:00
+  stop_hour: 18          # worker stops at 18:00
+  timezone: "Asia/Shanghai"
+
+# --- OpenClaw ---
+openclaw:
+  bin: "openclaw"
+  timeout: 1200                    # 20 minutes — complex tasks (neural nets etc.) need more time
+  agent_flags: []                  # extra flags: ["--agent", "ops", "--thinking", "medium"]
+  session_id: "long-worker"       # dedicated session so it doesn't pollute your chats
+  notify_target: ""               # e.g. telegram chat id, leave empty to skip notifications
+  notify_channel: ""              # e.g. "telegram", "feishu"
+
+# --- Worker ---
+worker:
+  workspace: "./workspace"        # worker's scratch area for files
+  direction_file: "./direction.md"
+  worklog_file: "./worklog.md"
+  max_iterations_per_day: 200     # hard stop even if time remains
+  iteration_think_seconds: 5      # pause between iterations to "think"
