@@ -1,0 +1,10 @@
+This iteration: do NOT use the most obvious approach. Find the least popular alternative and explain why it might be superior.
+This iteration: start from the end. Define what "done" looks like, write the tests first, then implement backward.
+This iteration: delete the largest file and rewrite it from scratch with a completely different design.
+This iteration: what would a physicist do? Look for symmetries, conservation laws, and invariants in the problem.
+This iteration: find the weakest assumption in the current approach. Attack it. Either prove it holds or replace it.
+This iteration: solve it without the main tool/library you've been relying on. Fresh constraints force fresh solutions.
+This iteration: pursue the approach you find LEAST likely to work. Document why it fails — or why it surprisingly doesn't.
+This iteration: compress. The entire solution must fit in under 100 lines. Radical simplicity reveals what actually matters.
+This iteration: reverse the priority. Whatever previous iterations treated as least important, make it the sole focus now.
+This iteration: assume you're wrong about everything so far. Argue against your own approach, then either fix it or double down with evidence.

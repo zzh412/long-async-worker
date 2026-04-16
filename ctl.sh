@@ -14,42 +14,66 @@ set -euo pipefail
 
 DIR="$(cd "$(dirname "$0")" && pwd)"
 STATE_DIR="$DIR/.state"
-PID_FILE="$STATE_DIR/worker.pid"
+PID_FILE="$STATE_DIR/worker.pid"           # PID of inner worker.py (managed by worker.py)
+SUPERVISOR_PID_FILE="$STATE_DIR/supervisor.pid"  # PID of supervisor wrapper
 LOG_FILE="$STATE_DIR/stdout.log"
 ERR_FILE="$STATE_DIR/stderr.log"
 WORKLOG="$DIR/worklog.md"
+PYTHON_BIN="${PYTHON_BIN:-python3}"
 
 mkdir -p "$STATE_DIR"
 
-_pid() {
-    if [[ -f "$PID_FILE" ]]; then
+_alive() {
+    # _alive <pid-file>  → echoes pid if alive, returns 0; else returns 1
+    local f="$1"
+    if [[ -f "$f" ]]; then
         local pid
-        pid=$(<"$PID_FILE")
+        pid=$(<"$f")
         if kill -0 "$pid" 2>/dev/null; then
             echo "$pid"
             return 0
         fi
-        # stale pid file
-        rm -f "$PID_FILE"
+        rm -f "$f"
     fi
     return 1
 }
 
+_pid() { _alive "$PID_FILE"; }
+_supervisor_pid() { _alive "$SUPERVISOR_PID_FILE"; }
+
 cmd_start() {
     if pid=$(_pid); then
-        echo "Already running (PID $pid)"
+        echo "Worker already running (PID $pid)"
+        exit 1
+    fi
+    if spid=$(_supervisor_pid); then
+        echo "Supervisor already running (PID $spid)"
         exit 1
     fi
 
-    echo "Starting worker..."
-    nohup python3 "$DIR/worker.py" --ignore-schedule \
-        > "$LOG_FILE" 2> "$ERR_FILE" &
-    local new_pid=$!
+    echo "Starting supervisor + worker..."
+    # Supervisor loop: respawns worker.py on non-zero exit (e.g. fatal error
+    # after consecutive_errors threshold), but exits cleanly when worker.py
+    # exits with code 0 (schedule end / SIGTERM).
+    nohup bash -c '
+        echo "$$" > "'"$SUPERVISOR_PID_FILE"'"
+        trap "rm -f \"'"$SUPERVISOR_PID_FILE"'\"; exit 0" TERM INT
+        while true; do
+            "'"$PYTHON_BIN"'" "'"$DIR/worker.py"'" --ignore-schedule
+            code=$?
+            if [[ $code -eq 0 ]]; then
+                echo "[supervisor] worker exited cleanly, stopping."
+                break
+            fi
+            echo "[supervisor] worker exited code=$code, restarting in 30s..."
+            sleep 30
+        done
+        rm -f "'"$SUPERVISOR_PID_FILE"'"
+    ' > "$LOG_FILE" 2> "$ERR_FILE" &
 
-    # wait a moment to confirm it started
     sleep 1
-    if kill -0 "$new_pid" 2>/dev/null; then
-        echo "Started (PID $new_pid)"
+    if spid=$(_supervisor_pid); then
+        echo "Supervisor started (PID $spid)"
         echo "  Worklog:  $WORKLOG"
         echo "  Stdout:   $LOG_FILE"
         echo "  Stderr:   $ERR_FILE"
@@ -63,35 +87,50 @@ cmd_start() {
 }
 
 cmd_stop() {
-    if ! pid=$(_pid); then
-        echo "Not running."
-        return 0
+    local stopped=0
+
+    # Stop the inner worker first (lets it finish current iteration)
+    if pid=$(_pid); then
+        echo "Stopping worker (PID $pid)... waiting for current iteration to finish."
+        kill -TERM "$pid"
+
+        local waited=0
+        while kill -0 "$pid" 2>/dev/null && [[ $waited -lt 600 ]]; do
+            sleep 2
+            waited=$((waited + 2))
+            printf "."
+        done
+        echo ""
+
+        if kill -0 "$pid" 2>/dev/null; then
+            echo "Still running after ${waited}s, sending SIGKILL."
+            kill -9 "$pid"
+        fi
+        rm -f "$PID_FILE"
+        stopped=1
     fi
 
-    echo "Stopping (PID $pid)... waiting for current iteration to finish."
-    kill -TERM "$pid"
-
-    # wait up to 10 minutes (claw calls can take a while)
-    local waited=0
-    while kill -0 "$pid" 2>/dev/null && [[ $waited -lt 600 ]]; do
-        sleep 2
-        waited=$((waited + 2))
-        printf "."
-    done
-    echo ""
-
-    if kill -0 "$pid" 2>/dev/null; then
-        echo "Still running after ${waited}s, sending SIGKILL."
-        kill -9 "$pid"
+    # Then stop the supervisor so it doesn't respawn
+    if spid=$(_supervisor_pid); then
+        echo "Stopping supervisor (PID $spid)..."
+        kill -TERM "$spid" 2>/dev/null || true
+        sleep 1
+        if kill -0 "$spid" 2>/dev/null; then
+            kill -9 "$spid" 2>/dev/null || true
+        fi
+        rm -f "$SUPERVISOR_PID_FILE"
+        stopped=1
     fi
 
-    rm -f "$PID_FILE"
-    echo "Stopped."
+    [[ $stopped -eq 1 ]] && echo "Stopped." || echo "Not running."
 }
 
 cmd_status() {
+    if spid=$(_supervisor_pid); then
+        echo "Supervisor running (PID $spid)"
+    fi
     if pid=$(_pid); then
-        echo "Running (PID $pid)"
+        echo "Worker running (PID $pid)"
         # show last few lines of log
         echo ""
         echo "--- Last 10 lines of worklog ---"

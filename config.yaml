@@ -10,8 +10,9 @@ rate_limit:
 
 # --- Schedule ---
 schedule:
-  start_hour: 9          # worker starts at 9:00
-  stop_hour: 18          # worker stops at 18:00
+  start_hour: 7          # worker starts at 7:00
+  stop_hour: 22          # worker stops at 22:30 (checked by minute too)
+  stop_minute: 30
   timezone: "Asia/Shanghai"
 
 # --- OpenClaw ---
@@ -19,14 +20,74 @@ openclaw:
   bin: "openclaw"
   timeout: 1200                    # 20 minutes — complex tasks (neural nets etc.) need more time
   agent_flags: []                  # extra flags: ["--agent", "ops", "--thinking", "medium"]
-  session_id: "long-worker"       # dedicated session so it doesn't pollute your chats
+  session_id: "long-worker-v3"    # v3: rotated 2026-04-10 to escape gateway HELD_LOCKS leak on v2 (see memory: openclaw session lock bug)
   notify_target: ""               # e.g. telegram chat id, leave empty to skip notifications
   notify_channel: ""              # e.g. "telegram", "feishu"
 
 # --- Worker ---
 worker:
-  workspace: "./workspace"        # worker's scratch area for files
-  direction_file: "./direction.md"
+  direction_file: "./direction.md"          # legacy: flat file (still works as fallback)
+  direction_dir: "./direction"              # new: direction engine directory
   worklog_file: "./worklog.md"
   max_iterations_per_day: 200     # hard stop even if time remains
   iteration_think_seconds: 5      # pause between iterations to "think"
+  max_consecutive_errors: 8       # exit with code 2 (supervisor restart) after this many in a row
+
+# --- Direction Engine ---
+direction_engine:
+  enabled: true                   # false = legacy mode (flat direction.md)
+  noise_rate: 0.30                # probability per iteration that ANY stimulus is sampled
+  review_interval: 15             # every N iterations, generate a review prompt for strong model
+  review_model_session: ""        # session id for review model (empty = skip auto-review)
+
+  # ─── Knowledge injection (was: "knowledge perturbation") ────────────────
+  #
+  # When a stimulus fires (controlled by noise_rate above), with probability
+  # `weight` it is upgraded from a static text instruction to a knowledge
+  # injection: the engine builds a query, calls the provider, and injects
+  # the retrieved content (an arxiv paper title+abstract) into the prompt
+  # RAW — no instruction wrapper. The content itself is the signal.
+  #
+  # === Query construction ===
+  # Strategy priority:
+  #   1. direction/topic.md present → CROSS-DOMAIN GENERATOR
+  #      Reads project-specific topic phrases and combinatorially generates
+  #      "donor domain × topic × bridge template" queries on every call.
+  #      Example: "lattice gauge theory methods applied to MCTS"
+  #               "Monte Carlo tree search from a category theory perspective"
+  #      This is the recommended path. Each project just maintains its own
+  #      direction/topic.md, the donor pool ships with knowledge.py.
+  #   2. `queries:` list below (legacy fallback when topic.md missing)
+  #
+  # === Budget math (Brave $5/1000 reqs) ===
+  # With current defaults:
+  #   noise_rate × weight = 0.30 × 0.70 = 0.21
+  #   ~9300 iter/month × 0.21 = ~1950 knowledge events/month
+  #   With cache_ttl_seconds=86400 (1 day), most calls miss cache → ~1900
+  #   Brave reqs/month = ~$9.50
+  # Hard cap below stops further calls if you'd exceed budget.
+  knowledge_perturbation:
+    enabled: true
+    provider: "brave_arxiv"
+    weight: 0.70                  # of stimulus iters, fraction that become knowledge injections
+    timeout: 15                   # seconds per HTTP call (Brave or arxiv)
+
+    # Cache: knowledge_cache.jsonl is keyed on query string. TTL controls
+    # how long a cached snippet is reused before re-fetching.
+    #   null    → infinite cache (mode A: $0.04/month, no variety)
+    #   604800  → 1 week         (mode B: ~$1/month, balanced)
+    #   86400   → 1 day          (mode C: ~$5-10/month, max variety)  ← current
+    cache_ttl_seconds: 86400
+
+    # Hard monthly cap on Brave requests. When reached, knowledge injections
+    # auto-fall back to text perturbations until next month rollover.
+    # State persisted in .state/brave_usage.json
+    monthly_budget_requests: 1900   # leaves ~100 buffer under $10 / 2000 cap
+
+    brave_count: 10               # how many Brave results to ask for per query
+    brave_pick_top_n: 3           # randomly pick among top N arxiv results for diversification
+    brave_site_filter: "site:arxiv.org"  # biases Brave toward arxiv papers
+
+    # Legacy fallback: only used when direction/topic.md is missing or empty.
+    # Prefer maintaining topic.md per-project; this list is for ad-hoc use.
+    queries: []
